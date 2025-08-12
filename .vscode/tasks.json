@@ -1,0 +1,38 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Run ROD Manager",
+      "type": "shell",
+      "command": "python",
+      "args": ["-m", "rod_manager.ui.app"],
+      "options": {
+        "env": {
+          "PYTHONPATH": "${workspaceFolder}",
+          "ROD_DB_PATH": "${workspaceFolder}/data/rod_manager.sqlite"
+        }
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "shared"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Seed ROD Database",
+      "type": "shell",
+      "command": "python",
+      "args": ["-m", "scripts.seed"],
+      "options": {
+        "env": {
+          "PYTHONPATH": "${workspaceFolder}",
+          "ROD_DB_PATH": "${workspaceFolder}/data/rod_manager.sqlite"
+        }
+      },
+      "presentation": {
+        "reveal": "always"
+      },
+      "problemMatcher": []
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+[console_scripts]
+rod-manager = rod_manager.ui.app:main
+rod-manager-backup = scripts.generate_backup:main
+rod-manager-seed = scripts.seed:main

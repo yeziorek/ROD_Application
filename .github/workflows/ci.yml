@@ -1,0 +1,40 @@
+name: CI
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .[dev,pdf]
+      - name: Lint (ruff)
+        run: |
+          pip install ruff
+          ruff check .
+      - name: Type check (mypy)
+        run: |
+          pip install mypy
+          mypy rod_manager || true
+      - name: Tests
+        run: |
+          pip install pytest coverage
+          pytest --cov=rod_manager --cov-report=xml
+      - name: Coverage gate
+        run: |
+          python - <<'PY'
+import xml.etree.ElementTree as ET
+root = ET.parse('coverage.xml').getroot()
+rate = float(root.get('line-rate')) * 100
+print(f'Coverage: {rate:.2f}%')
+if rate < 70:
+    raise SystemExit('Coverage below 70% gate')
+PY

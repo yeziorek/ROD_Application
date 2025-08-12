@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Uchwała</title>
+</head>
+<body>
+<h2>Uchwała nr {{ uchwala_numer }} / {{ now().year }}</h2>
+<p>W sprawie: {{ temat }}</p>
+<p>Treść:</p>
+<p>{{ tresc }}</p>
+<p>Data: {{ now().strftime('%Y-%m-%d') }}</p>
+</body>
+</html>

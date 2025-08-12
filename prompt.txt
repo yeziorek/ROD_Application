@@ -1,0 +1,186 @@
+Goal
+Build a modular, extensible offline‑first desktop application (ROD Manager) in Python to manage Allotment Garden operations with local SQLite storage and encrypted cloud backup (and optional two‑way sync).
+
+Technology Stack
+
+Python 3.12
+UI: PySide6 (Qt for desktop; single-codebase Linux/Windows)
+ORM: SQLAlchemy 2.x (declarative)
+Migrations: Alembic
+Local DB: SQLite (single file)
+Cloud Backup: Encrypted SQLite dump to S3‑compatible storage (boto3) OR sync layer to PostgreSQL
+Templates (uchwały, receipts): Jinja2 (placeholders {{ ... }})
+Reports/Printing: HTML -> PDF via WeasyPrint or wkhtmltopdf, then system print (A4 split into 3 DL panels)
+AuthN/AuthZ: Local users table, Argon2 password hashing (passlib), role + fine‑grained permission claims
+Packaging: PyInstaller (one‑folder distribution)
+Logging: standard logging + JSON formatter (optional structlog)
+Tests: pytest (unit + integration), mypy (optional), flake8/ruff for lint
+Scheduling / background tasks: APScheduler (for backups, sync)
+Core Screens / Modules
+
+Działkowcy (Gardeners) CRUD: sortable/filterable table, row actions (view/edit/archive). Validation: PESEL checksum, postal code regex, unique numer.
+Działki (Plots) CRUD: assign owner + co‑owner; flags (electricity, water, under management). Optional aleja grouping.
+Uchwały (Resolutions): template manager (CRUD templates, define placeholders bound to DB fields or computed helpers). Generate -> preview -> export (PDF / DOCX via docxtpl optional) -> versioned store.
+Media (Utilities): meter readings (PRAD/WODA) with monotonic check vs previous; auto price lookup from active tariff; on save produce receipt (3 copies on one A4). Lock after payment unless privileged override (audit logged).
+Users & Roles: manage users, reset password, lock/unlock, build roles (set of permissions: Screen.View/Edit, Entity.Create/Delete, Template.Manage, Payments.Adjust, Sync.Run, Settings.Modify).
+Settings: theme (persisted per user), backup scheduling (cron expression), cloud endpoint config, encryption key management (keystore file + passphrase), import/export (JSON).
+Cross‑Cutting Requirements
+
+Offline‑first: all operations against SQLite; sync queue persists unsent changes (per table updated_at + operation type).
+Conflict resolution: last-write-wins; log conflicts with before/after JSON.
+Auditing: audit_log table (timestamp, user_id, entity, entity_id, action, before_json, after_json).
+Security: Argon2id hashing, password policy (min length 10, complexity rules), lockout after N failed attempts (configurable).
+Backup: AES‑256 encrypt (Fernet or cryptography) compressed DB file; upload with version tag + checksum.
+Localization: Polish default; Qt translation (.qm) + Jinja2 i18n filters (English fallback).
+Accessibility: keyboard navigation, focus indicators, minimum contrast WCAG AA.
+Performance: typical list (≤500 rows) load < 300 ms; start < 4 s cold.
+Error Handling: user dialogs + logged stack traces (no secrets).
+Testing target: ≥70% coverage domain/services.
+Pricing Logic (Media)
+
+Select applicable rate where data_od <= reading.date < COALESCE(data_do, +infinity).
+Consumption = current_reading - previous_reading (per plot + media type).
+Total = consumption * unit_price (round half up 2 decimals).
+Permissions (examples)
+
+dzialkowcy.read/write
+dzialki.read/write
+media.read/write/reprice
+uchwaly.template.manage / uchwaly.generate
+payments.read/record/adjust/cancel
+users.manage / roles.manage
+settings.read/modify
+sync.run / backup.restore
+
+Data Model (SQLAlchemy ORM)
+from __future__ import annotations
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy import String, Integer, Date, DateTime, ForeignKey, Boolean, Numeric, CheckConstraint, UniqueConstraint, func
+
+class Base(DeclarativeBase):
+    pass
+
+# Timestamp mixin
+class TimeStamped:
+    created_at: Mapped[str] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[str] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+class Dzialkowiec(Base, TimeStamped):
+    __tablename__ = "dzialkowcy"
+    numer: Mapped[int] = mapped_column(Integer, primary_key=True)
+    imie: Mapped[str] = mapped_column(String(50), nullable=False)
+    drugieimie: Mapped[str | None] = mapped_column(String(50))
+    nazwisko: Mapped[str] = mapped_column(String(50), nullable=False)
+    adres: Mapped[str] = mapped_column(String(100), nullable=False)
+    kod_pocztowy: Mapped[str] = mapped_column(String(6), nullable=False)  # NN-NNN pattern validated app-side
+    miasto: Mapped[str] = mapped_column(String(50), nullable=False)
+    wojewodztwo: Mapped[str] = mapped_column(String(50), nullable=False)
+    pesel: Mapped[str] = mapped_column("PESEL", String(11), nullable=False)
+    dataurodzenia: Mapped[str] = mapped_column(Date, nullable=False)
+    telefon: Mapped[str] = mapped_column(String(15), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(100))
+    wpzd: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+class Dzialka(Base, TimeStamped):
+    __tablename__ = "dzialki"
+    numer: Mapped[str] = mapped_column(String(4), primary_key=True)
+    rozmiar: Mapped[int] = mapped_column(Integer, nullable=False)
+    aleja: Mapped[int] = mapped_column(Integer, nullable=False)
+    dzialkowiec: Mapped[int | None] = mapped_column(ForeignKey("dzialkowcy.numer"))
+    wspoldzialkowiec: Mapped[int | None] = mapped_column(ForeignKey("dzialkowcy.numer"))
+    pod_zarzadem: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    jest_prad: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    jest_woda: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+class MediaCena(Base, TimeStamped):
+    __tablename__ = "media_ceny"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    typ_media: Mapped[str] = mapped_column(String(20), nullable=False)
+    cena: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
+    data_od: Mapped[str] = mapped_column(Date, nullable=False)
+    data_do: Mapped[str | None] = mapped_column(Date)
+    __table_args__ = (
+        CheckConstraint("typ_media IN ('PRAD_PODSTAWOWY','PRAD_DODATKOWY','WODA')", name="ck_media_typ"),
+    )
+
+class MediaOdczyt(Base, TimeStamped):
+    __tablename__ = "media_odczyty"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    dzialka: Mapped[str] = mapped_column(ForeignKey("dzialki.numer"), nullable=False)
+    typ_media: Mapped[str] = mapped_column(String(10), nullable=False)
+    wartosc: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
+    data_odczytu: Mapped[str] = mapped_column(Date, nullable=False)
+    __table_args__ = (
+        CheckConstraint("typ_media IN ('PRAD','WODA')", name="ck_odczyt_typ"),
+        UniqueConstraint("dzialka", "typ_media", "data_odczytu", name="uq_odczyt_unique"),
+    )
+
+class OplataSkladnik(Base, TimeStamped):
+    __tablename__ = "oplaty_skladniki"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    nazwa: Mapped[str] = mapped_column(String(100), nullable=False)
+    opis: Mapped[str | None] = mapped_column(String(500))
+    aktywny: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+class OplataStawka(Base, TimeStamped):
+    __tablename__ = "oplaty_stawki"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    skladnik_id: Mapped[int] = mapped_column(ForeignKey("oplaty_skladniki.id"), nullable=False)
+    rok: Mapped[int] = mapped_column(Integer, nullable=False)
+    wartosc: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
+    czy_od_metra: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    __table_args__ = (UniqueConstraint("skladnik_id", "rok", name="uq_stawka_skladnik_rok"),)
+
+class Platnosc(Base, TimeStamped):
+    __tablename__ = "platnosci"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    dzialka: Mapped[str] = mapped_column(ForeignKey("dzialki.numer"), nullable=False)
+    typ_platnosci: Mapped[str] = mapped_column(String(20), nullable=False)
+    kwota: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False)
+    data_platnosci: Mapped[str] = mapped_column(Date, nullable=False)
+    rok_rozliczeniowy: Mapped[int] = mapped_column(Integer, nullable=False)
+    odczyt_id: Mapped[int | None] = mapped_column(ForeignKey("media_odczyty.id"))
+    status: Mapped[str] = mapped_column(String(20), nullable=False)
+    pozostalo_do_zaplaty: Mapped[float] = mapped_column(Numeric(10, 2), nullable=False, default=0)
+    platnosc_korygujaca: Mapped[int | None] = mapped_column(ForeignKey("platnosci.id"))
+    __table_args__ = (
+        CheckConstraint("typ_platnosci IN ('MEDIA_PRAD','MEDIA_WODA','SKLADKA','INNE')", name="ck_platnosc_typ"),
+        CheckConstraint("status IN ('NOWA','ZAKSIEGOWANA','ANULOWANA')", name="ck_platnosc_status"),
+    )
+
+Template Placeholders (examples)
+
+{{ dzialkowiec.imie }}
+{{ dzialka.numer }}
+{{ media.cena | float }}
+{{ now() | date("%Y-%m-%d") }}
+Sync Outline
+
+Track modified rows via updated_at > last_sync.
+Serialize changes to JSON (table, pk, op, payload).
+Push batch; handle 409 conflicts -> store in conflict table.
+Pull remote newer rows.
+Backup Flow
+
+Flush pending writes, close session, copy SQLite file, compress (zip), encrypt, upload.
+Retain last N backups (configurable).
+Receipt Layout
+
+Single HTML with three .panel sections (identical) separated by dashed border for cutting.
+CSS print rules (A4 portrait, margin 0.5cm).
+Variables: owner_name, plot_number, media_type, prev_reading, curr_reading, consumption, unit_price, total, date, operator.
+Deliverables
+
+Source code (layered: ui/, services/, domain/, infra/, templates/).
+Alembic migrations + seed script.
+Sample templates (uchwala, receipt).
+Packaging script (PyInstaller spec).
+Test suite + coverage report.
+Deployment & backup/restore guide.
+Definition of Done (excerpt)
+
+All CRUD paths validated.
+Templates render without unresolved placeholders.
+Backup + restore tested end‑to‑end.
+Permissions enforced (negative test passes).
+Lint + tests green in CI.

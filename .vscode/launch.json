@@ -1,0 +1,29 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug ROD Manager (module)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "rod_manager.ui.app",
+      "justMyCode": true,
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}",
+        "ROD_DB_PATH": "${workspaceFolder}/data/rod_manager.sqlite"
+      },
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Seed ROD DB",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "scripts.seed",
+      "justMyCode": true,
+      "env": {
+        "PYTHONPATH": "${workspaceFolder}",
+        "ROD_DB_PATH": "${workspaceFolder}/data/rod_manager.sqlite"
+      },
+      "console": "integratedTerminal"
+    }
+  ]
+}
